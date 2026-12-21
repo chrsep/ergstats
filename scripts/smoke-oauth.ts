@@ -183,7 +183,7 @@ const badRefresh = await tokenRequest({ grant_type: "refresh_token", refresh_tok
 check(badRefresh.status === 400 && (await badRefresh.json()).error === "invalid_grant", "Bad refresh token isn't invalid_grant");
 console.log("refresh ok");
 
-// 8. Disconnecting on the dashboard cuts access immediately, including the live access token.
+// 8. Disconnecting on the dashboard cuts access to the athlete's data immediately, including the live access token.
 await page.goto(`${base}/dashboard`);
 await page.getByText("Smoke OAuth").first().waitFor();
 if (shots) await page.screenshot({ path: `${shots}/oauth-dashboard.png`, fullPage: true });
