@@ -142,7 +142,20 @@ const tokens = await json<Tokens>(
 check(tokens.refresh_token, "No refresh token despite offline_access");
 const claims = JSON.parse(Buffer.from(tokens.access_token.split(".")[1], "base64url").toString());
 check(claims.aud === mcpUrl || (Array.isArray(claims.aud) && claims.aud.includes(mcpUrl)), `aud is ${claims.aud}`);
+check(tokens.expires_in === 24 * 60 * 60, `Access token lasts ${tokens.expires_in} s, expected a day`);
 console.log("token ok: aud", claims.aud, "scope", tokens.scope, "expires_in", tokens.expires_in);
+
+/** One JSON-RPC request to /mcp with an access token. */
+const mcpRequest = (accessToken: string, method: string, params?: unknown) =>
+  fetch(mcpUrl, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${accessToken}`,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+  });
 
 // 6. The MCP server accepts the token.
 async function callPersonalBests(accessToken: string) {
@@ -178,16 +191,11 @@ await page.getByRole("button", { name: "Disconnect" }).first().click();
 await page.getByRole("alertdialog").getByRole("button", { name: "Disconnect" }).click();
 await page.getByText("Disconnected Smoke OAuth").waitFor();
 
-const revoked = await fetch(mcpUrl, {
-  method: "POST",
-  headers: {
-    authorization: `Bearer ${refreshed.access_token}`,
-    "content-type": "application/json",
-    accept: "application/json, text/event-stream",
-  },
-  body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-});
+const revoked = await mcpRequest(refreshed.access_token, "tools/call", { name: "get_profile", arguments: {} });
 check(revoked.status === 401, `Expected 401 after disconnecting, got ${revoked.status}`);
+// Listing the (public) tool set skips the consent lookup so it never needs the database; the token still has to verify.
+const listed = await mcpRequest(refreshed.access_token, "tools/list");
+check(listed.status === 200, `tools/list after disconnecting answered ${listed.status}`);
 const afterDisconnect = await tokenRequest({ grant_type: "refresh_token", refresh_token: refreshed.refresh_token! });
 check(afterDisconnect.status === 400, `Refresh after disconnecting answered ${afterDisconnect.status}`);
 console.log("disconnect ok");
@@ -205,15 +213,7 @@ await page.goto(authorizeUrl.href);
 await page.waitForURL("**/consent?**");
 await page.getByRole("button", { name: "Allow" }).click();
 check((await waitForCallback())?.searchParams.get("code"), "Reconnecting didn't return a code");
-const stale = await fetch(mcpUrl, {
-  method: "POST",
-  headers: {
-    authorization: `Bearer ${refreshed.access_token}`,
-    "content-type": "application/json",
-    accept: "application/json, text/event-stream",
-  },
-  body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
-});
+const stale = await mcpRequest(refreshed.access_token, "tools/call", { name: "get_profile", arguments: {} });
 check(stale.status === 401, `Old access token works again after reconnecting (${stale.status})`);
 console.log("reconnect ok");
 
