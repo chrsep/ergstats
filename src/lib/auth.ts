@@ -176,6 +176,11 @@ export const auth = betterAuth({
       // ErgStats user from a handful of egress IPs, so the token endpoint gets
       // more room than the plugin's 20/min default. The other limits stay.
       rateLimit: { token: { window: 60, max: 300 } },
+      // A day instead of the 1-hour default. Every refresh writes to Postgres,
+      // and hourly refreshes from connected clients kept the database awake.
+      // Disconnecting an app still stops its tokens at once: /mcp checks the
+      // consent before every tool call (src/lib/mcp/server.ts).
+      accessTokenExpiresIn: 24 * 60 * 60,
     }),
     // Claude and ChatGPT identify themselves with a Client ID Metadata Document URL instead of registering.
     cimd({ fetchClientMetadataResource, metadataProfile: "mcp-2026-07-28" }),

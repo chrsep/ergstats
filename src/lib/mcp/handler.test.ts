@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { Concept2Client } from "@/lib/concept2/client";
 import { allResults, intervals, twoK, twoKStrokes, user } from "@/lib/concept2/__fixtures__/results";
-import { createErgstatsMcpHandler, type KeyCheck } from "./handler";
+import { createErgstatsMcpHandler, type KeyCheck, readsAccount } from "./handler";
 import type { AgentFeedback } from "./tools";
 
 const GOOD_KEY = "erg_test_key";
@@ -59,6 +59,9 @@ let feedbackFull = false;
 let quotaSpent = false;
 const quotaChecks: unknown[] = [];
 
+/** Which JSON-RPC methods reached the OAuth check, and whether each was flagged as reading the athlete's data. */
+const oauthChecks: { methods: string[]; readsAccount: boolean }[] = [];
+
 const handler = createErgstatsMcpHandler({
   dashboardUrl: "https://ergstats.com/dashboard",
   resourceMetadataUrl: RESOURCE_METADATA,
@@ -69,7 +72,9 @@ const handler = createErgstatsMcpHandler({
     return { ok: false, status: 401, message: "bad key" };
   },
   // Stands in for Better Auth's token verification: one good token, otherwise the sign-in challenge.
-  async withOAuth(req, next) {
+  async withOAuth(req, next, check) {
+    const body = (await req.clone().json().catch(() => ({}))) as { method?: string } | { method?: string }[];
+    oauthChecks.push({ methods: [body].flat().map((m) => m.method ?? "?"), readsAccount: check.readsAccount });
     if (req.headers.get("authorization") === `Bearer ${GOOD_TOKEN}`) {
       return next(req, { token: GOOD_TOKEN, clientId: "https://claude.ai/oauth/mcp-oauth-client-metadata", scopes: ["logbook:read"], extra: { userId: "u1" } });
     }
@@ -169,6 +174,40 @@ describe("MCP endpoint", () => {
     } finally {
       quotaSpent = false;
     }
+  });
+
+  it("sets up and lists tools for OAuth callers without the per-account checks", async () => {
+    oauthChecks.length = 0;
+    quotaChecks.length = 0;
+    const client = await connect(GOOD_TOKEN);
+    await client.listTools();
+    expect(oauthChecks.length).toBeGreaterThan(0);
+    expect(oauthChecks.every((c) => !c.readsAccount)).toBe(true);
+    expect(quotaChecks).toHaveLength(0);
+
+    await client.callTool({ name: "get_profile", arguments: {} });
+    const call = oauthChecks.find((c) => c.methods.includes("tools/call"));
+    expect(call?.readsAccount).toBe(true);
+    expect(quotaChecks).toHaveLength(1);
+  });
+
+  it("treats any POST but known setup and listing messages as reading the athlete's data", async () => {
+    const post = (body: string, method = "POST") =>
+      readsAccount(new Request("https://ergstats.test/mcp", { method, body: method === "POST" ? body : undefined }));
+    const msg = (method: string) => JSON.stringify({ jsonrpc: "2.0", id: 1, method });
+    expect(await post(msg("initialize"))).toBe(false);
+    expect(await post(msg("tools/list"))).toBe(false);
+    expect(await post(msg("notifications/initialized"))).toBe(false);
+    expect(await post(JSON.stringify([JSON.parse(msg("ping")), JSON.parse(msg("tools/list"))]))).toBe(false);
+
+    expect(await post(msg("tools/call"))).toBe(true);
+    expect(await post(JSON.stringify([JSON.parse(msg("tools/list")), JSON.parse(msg("tools/call"))]))).toBe(true);
+    expect(await post(msg("something/new"))).toBe(true);
+    expect(await post("{}")).toBe(true);
+    expect(await post("[]")).toBe(true);
+    expect(await post("not json")).toBe(true);
+    // Only a POST carries JSON-RPC requests; GET and DELETE open or end a stream this server never uses.
+    expect(await post("", "GET")).toBe(false);
   });
 
   it("lists read-only training tools and send_feedback, answering in text", async () => {

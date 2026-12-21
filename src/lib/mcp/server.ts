@@ -10,7 +10,14 @@ import { auth, CONCEPT2_PROVIDER_ID } from "@/lib/auth";
 import { Concept2Client } from "@/lib/concept2/client";
 import { createMcpTelemetry } from "@/lib/observability/mcp";
 import { getTokenWithRetry } from "./concept2-token";
-import { API_KEY_PREFIX, type AuthorizedHandler, createErgstatsMcpHandler, type KeyCheck, type QuotaCheck } from "./handler";
+import {
+  API_KEY_PREFIX,
+  type AuthorizedHandler,
+  createErgstatsMcpHandler,
+  type KeyCheck,
+  type OAuthCheck,
+  type QuotaCheck,
+} from "./handler";
 import { MCP_SCOPE } from "./scopes";
 import type { AgentFeedback } from "./tools";
 import { consumeUserQuota } from "./user-quota";
@@ -62,7 +69,7 @@ async function verifyKey(key: string): Promise<KeyCheck> {
  * to the /mcp URL. Without a valid one, the 401 points the client at the
  * protected resource metadata, which starts the sign-in flow.
  */
-function withOAuth(req: Request, next: AuthorizedHandler): Promise<Response> {
+function withOAuth(req: Request, next: AuthorizedHandler, { readsAccount }: OAuthCheck): Promise<Response> {
   return requireMcpAuth(
     auth,
     async (request, claims) => {
@@ -70,8 +77,16 @@ function withOAuth(req: Request, next: AuthorizedHandler): Promise<Response> {
       const clientId = typeof claims.azp === "string" ? claims.azp : undefined;
       // Disconnecting an app on the dashboard deletes its consent; stop its
       // still-unexpired access tokens right away instead of when they expire,
-      // and keep them dead if the app is connected again.
-      if (!userId || !clientId || typeof claims.iat !== "number" || !(await hasConsentSince(userId, clientId, claims.iat))) {
+      // and keep them dead if the app is connected again. Only requests that
+      // read the athlete's data need this database check: listing the fixed
+      // tool set reveals nothing, and skipping it lets the database suspend
+      // between tool calls.
+      if (
+        !userId ||
+        !clientId ||
+        typeof claims.iat !== "number" ||
+        (readsAccount && !(await hasConsentSince(userId, clientId, claims.iat)))
+      ) {
         return Response.json(
           { jsonrpc: "2.0", id: null, error: { code: -32001, message: "This connection was removed. Connect ErgStats again." } },
           {
